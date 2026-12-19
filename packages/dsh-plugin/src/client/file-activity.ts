@@ -324,6 +324,9 @@ export function creativeRelativePath(path: string | undefined, cwd: string | und
 
 export function workbenchModeForPath(path: string | undefined): WorkbenchMode | undefined {
   if (path === "short-drama.json") return "drama";
+  // AGENTS.md is whitelisted for display at the book root but belongs to no
+  // workbench: it must not tip workbench auto-selection in any workspace.
+  if (path === "AGENTS.md") return undefined;
   if (path !== undefined && SHORT_STORY_FILE_SET.has(path)) return "story";
   const directory = path?.split("/", 1)[0];
   if (directory !== undefined && isStoryDirectory(directory)) return "story";

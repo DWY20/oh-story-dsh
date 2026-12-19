@@ -281,6 +281,22 @@ export function mediaMimeTypeForPath(path: string): string | undefined {
   return MEDIA_TYPES.get(pathExtension(path));
 }
 
+/**
+ * Sub-agent chats never get the creative editor. A managed child is stamped
+ * `origin: 'subagent'` (the session-catalog machinery requires exactly that marker) and
+ * carries `delegationDepth >= 1`; either marker alone is enough to exclude. A user fork
+ * of a main session (rewind/branch) also carries `parentSession`, but `sessions.fork`
+ * sets neither marker, so forks open the workbench like their source session.
+ */
+export function subagentSessionHeader(header: {
+  readonly origin?: "subagent";
+  readonly delegationDepth?: number;
+  /** Present on user forks too; deliberately ignored — it is not a sub-agent marker. */
+  readonly parentSession?: unknown;
+}): boolean {
+  return header.origin === "subagent" || (header.delegationDepth ?? 0) > 0;
+}
+
 async function workspaceRealmForSession(context: Context, rawId: string): Promise<WorkspaceRealm> {
   if (rawId === "") throw new WorkspaceHttpError(400, "缺少 DSH sessionId。");
   const lookup = context.typert.lookups.get("agent");
@@ -292,7 +308,7 @@ async function workspaceRealmForSession(context: Context, rawId: string): Promis
     throw new WorkspaceHttpError(404, "DSH 会话不可用。");
   }
   if (agent === undefined) throw new WorkspaceHttpError(404, "DSH 会话不可用。");
-  if (agent.session.header.parentSession !== undefined || agent.session.header.origin === "subagent") {
+  if (subagentSessionHeader(agent.session.header)) {
     throw new WorkspaceHttpError(403, "子 Agent 会话不开放创作编辑器。");
   }
   const cwd = agent.session.header.cwd;

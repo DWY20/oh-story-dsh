@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { focusChatContext } from "../src/client/chat-context.js";
+import { chatLink, focusChatContext } from "../src/client/chat-context.js";
 
 describe("native Chat context compatibility", () => {
   it("uses the host keep-draft transaction before focusing on current DSH", () => {
@@ -24,5 +24,22 @@ describe("native Chat context compatibility", () => {
     expect(setDraft).not.toHaveBeenCalled();
     expect(focus).toHaveBeenCalledOnce();
     expect(focusChatContext(input, binding)).toBe(true);
+  });
+});
+
+describe("chatLink", () => {
+  it("renders the plain relative link the composer chip carries", () => {
+    expect(chatLink("DESIGN.md", "设定/DESIGN.md")).toBe("[DESIGN.md](./设定/DESIGN.md)");
+  });
+  it("wraps destinations with spaces or brackets in angle brackets", () => {
+    expect(chatLink("a b.md", "目录/a b.md")).toBe("[a b.md](<./目录/a b.md>)");
+    expect(chatLink("x(1).md", "x(1).md")).toBe("[x(1).md](<./x(1).md>)");
+    expect(chatLink("a<b>.md", "a<b>.md")).toBe("[a<b>.md](<./a<b>.md>)");
+  });
+  it("percent-encodes %, # and ? per segment, not the separators", () => {
+    expect(chatLink("50%.md", "目录/50%.md")).toBe("[50%.md](./目录/50%25.md)");
+    expect(chatLink("a#b.md", "a#b.md")).toBe("[a#b.md](./a%23b.md)");
+    expect(chatLink("a?b.md", "a?b.md")).toBe("[a?b.md](./a%3Fb.md)");
+    expect(chatLink("c.md", "设#定/c.md")).toBe("[c.md](./设%23定/c.md)");
   });
 });

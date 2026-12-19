@@ -4,6 +4,7 @@ import { relative, resolve } from "node:path";
 import { build, type Plugin } from "esbuild";
 
 import { isLocalArtifactPath } from "../packages/dsh-plugin/build-path-policy.js";
+import { applyKnowledgeOverlays } from "../packages/dsh-plugin/knowledge-overlays.js";
 import { matchesExcludedPrefix } from "./asset-sync-utils.js";
 import { dramaPlatformGlue, dramaRoot } from "./drama-assets.js";
 import { ohStoryPlatformGlue, ohStoryRoot } from "./knowledge-assets.js";
@@ -109,6 +110,10 @@ await cp(videoRecapRoot, resolve(outputRoot, "video-recap"), {
       && !matchesExcludedPrefix(bundledPath, videoRecapBundleExcluded);
   }
 });
+
+// DSH adaptations on the bundled copy only: packages/knowledge stays byte-identical to the
+// pinned upstream commit. Applied before the smoke below loads the patched checkers.
+await applyKnowledgeOverlays(outputRoot);
 
 // The plugin's own package.json declares "type": "module", which would make Node load every
 // bundled upstream .js script (require-based checkers such as check-outline-contract.js) as ESM
