@@ -206,7 +206,7 @@ describe("native DSH prose guards", () => {
       .resolves.toBeUndefined();
   });
 
-  it("blocks a chapter whose every outline is empty, like upstream's outlineIsEmpty", async () => {
+  it("blocks a chapter whose outline is empty, like upstream's outlineIsEmpty", async () => {
     const root = await project();
     await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     const mutation = { root, path: "正文/第002章.md", chapter: 2 };
@@ -214,8 +214,35 @@ describe("native DSH prose guards", () => {
     await writeFile(join(root, "大纲", "细纲_第002章.md"), "\uFEFF# 第二章\n\n##　情节点\n- 待定\n");
     await expect(validateStoryMutation(localDshFs(), mutation)).resolves
       .toBe("Oh Story 阻止写入第 2 章：细纲 大纲/细纲_第002章.md 是空的（不计 # 号和空白不到 30 字）。先按 story-long-write 单章流程把细纲写完整（这章发生什么、主角做什么选择），再写正文。");
-    await writeFile(join(root, "大纲", "细纲_第02章_回声.md"), OUTLINE);
+    await rm(join(root, "大纲", "细纲_第002章.md"));
+    await mkdir(join(root, "大纲", "第一卷", "细纲"), { recursive: true });
+    await writeFile(join(root, "大纲", "第一卷", "细纲", "细纲_第002章.md"), OUTLINE);
     await expect(validateStoryMutation(localDshFs(), mutation)).resolves.toBeUndefined();
+  });
+
+  it("finds the chapter outline nested under a volume directory, like per-volume layouts", async () => {
+    const root = await project();
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
+    await mkdir(join(root, "大纲", "第一卷", "细纲"), { recursive: true });
+    await writeFile(join(root, "大纲", "第一卷", "细纲", "细纲_第002章.md"), OUTLINE);
+    await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第002章.md", chapter: 2 }))
+      .resolves.toBeUndefined();
+    // The volume-directory names never match: only the basename chapter number is the key.
+    await mkdir(join(root, "大纲", "秋", "任意层"), { recursive: true });
+    await writeFile(join(root, "大纲", "秋", "任意层", "细纲_第003章.md"), OUTLINE);
+    await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第003章.md", chapter: 3 }))
+      .resolves.toBeUndefined();
+  });
+
+  it("denies writing when the same chapter number has several outline files", async () => {
+    const root = await project();
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
+    await writeFile(join(root, "大纲", "细纲_第002章.md"), OUTLINE);
+    await mkdir(join(root, "大纲", "第一卷", "细纲"), { recursive: true });
+    await writeFile(join(root, "大纲", "第一卷", "细纲", "细纲_第002章.md"), OUTLINE);
+    await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第002章.md", chapter: 2 }))
+      .resolves.toBe("Oh Story 阻止写入第 2 章：第 2 章细纲命中多份（大纲/第一卷/细纲/细纲_第002章.md、大纲/细纲_第002章.md）。"
+        + "同一章号只保留一份细纲（删掉或移走多余的），再写正文。");
   });
 
   it("treats an outline that is not UTF-8 as written, as upstream does", async () => {

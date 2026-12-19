@@ -41,4 +41,28 @@ describe("file tree", () => {
       { kind: "file", name: "short-drama.json", path: "short-drama.json", bytes: 42 }
     ]);
   });
+
+  it("sorts Chinese-numeral chapters and volumes in reading order", () => {
+    const tree = buildFileTree([
+      { path: "正文/第十二章.md", bytes: 10 },
+      { path: "正文/第一章.md", bytes: 10 },
+      { path: "正文/第十一章.md", bytes: 10 },
+      { path: "正文/第二章.md", bytes: 10 },
+      { path: "第一卷/第三章.md", bytes: 10 },
+      { path: "第十一卷/第四章.md", bytes: 10 },
+      { path: "第二卷/第五章.md", bytes: 10 }
+    ], "书");
+
+    expect(tree.map((node) => node.name)).toEqual(["第一卷", "第二卷", "第十一卷", "正文"]);
+    const prose = tree[3];
+    expect(prose?.kind).toBe("directory");
+    if (prose?.kind === "directory") {
+      expect(prose.children.map((node) => node.name)).toEqual([
+        "第一章.md",
+        "第二章.md",
+        "第十一章.md",
+        "第十二章.md"
+      ]);
+    }
+  });
 });

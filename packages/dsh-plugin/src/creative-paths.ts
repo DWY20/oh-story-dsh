@@ -8,7 +8,8 @@ export const CREATIVE_DIRECTORIES = [VIDEO_DIRECTORY, GAME_DIRECTORY, ...STORY_D
 /** Oh Story short fiction keeps one book as three files at the book root (DSH: the workspace root). */
 export const SHORT_STORY_FILES = ["正文.md", "设定.md", "小节大纲.md"] as const;
 export const SHORT_STORY_FILE_SET: ReadonlySet<string> = new Set<string>(SHORT_STORY_FILES);
-export const ROOT_FILES: ReadonlySet<string> = new Set<string>(["short-drama.json", ...SHORT_STORY_FILES]);
+// AGENTS.md holds the per-book writing rules DSH injects; expose it so the workbench can open it.
+export const ROOT_FILES: ReadonlySet<string> = new Set<string>(["short-drama.json", "AGENTS.md", ...SHORT_STORY_FILES]);
 /** High-volume build/dependency/VCS directories never scanned or surfaced by creative routes. */
 export const SKIPPED_SCAN_DIRECTORIES: ReadonlySet<string> = new Set([
   "node_modules",

@@ -1,5 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
-import type { FileSystem, FsDirEntry, FsTarget } from "@deepseek-ai/dsh-fs";
+import type { FileSystem, FsTarget } from "@deepseek-ai/dsh-fs";
 import { boundContextSummary, createUserMessage, type ContextFormed } from "@deepseek-ai/dsh-llm";
 import type {} from "@deepseek-ai/dsh-session";
 import type { PostToolDecision, PreToolDecision, ToolErrorInfo, ToolExecution, ToolGuardDenial } from "@deepseek-ai/dsh-tools";
@@ -242,24 +242,49 @@ async function outlineIsEmpty(fs: StoryFileSystem, outline: FsTarget, signal?: A
   return Array.from(body.replace(/[ \t\r\n\f\v\u3000]/gu, "")).length < OUTLINE_MIN_CHARS;
 }
 
-/** The chapter's 细纲 files (single-chapter or interval `细纲_第A-B章*.md`, matching Oh Story 0.13.0). */
-async function chapterOutlines(fs: StoryFileSystem, root: string, book: string, chapter: number, signal?: AbortSignal): Promise<FsDirEntry[]> {
-  const entries = await target(fs, root, inBook(book, "大纲"), signal)
-    .then((directory) => fs.listDir(directory, signal))
-    .catch(() => []);
-  return entries.filter((entry) => {
-    if (entry.type !== "file") return false;
-    const single = /^细纲_第0*(\d+)章.*\.md$/u.exec(entry.name);
+/** One matching 细纲 file, addressed by its book-relative path below 大纲/. */
+interface ChapterOutline {
+  readonly rel: string;
+  readonly target: FsTarget;
+}
+
+/**
+ * The chapter's 细纲 files under 大纲/ at any depth (per-volume layouts such as
+ * `大纲/第一卷/细纲/细纲_第002章.md` are fine); volume-directory names never
+ * match, the chapter number parsed from the basename is the only key. Both
+ * single-chapter (`细纲_第0*N章*.md`) and interval (`细纲_第A-B章*.md`,
+ * covering every chapter with start ≤ N ≤ end, matching Oh Story 0.13.0)
+ * file names count.
+ */
+async function chapterOutlines(fs: StoryFileSystem, root: string, book: string, chapter: number, signal?: AbortSignal): Promise<ChapterOutline[]> {
+  const outlineRoot = inBook(book, "大纲");
+  const matches = (name: string): boolean => {
+    const single = /^细纲_第0*(\d+)章.*\.md$/u.exec(name);
     if (single !== null) return Number(single[1]) === chapter;
-    const range = /^细纲_第0*(\d+)[-–—~～至到]第?0*(\d+)章.*\.md$/u.exec(entry.name);
+    const range = /^细纲_第0*(\d+)[-–—~～至到]第?0*(\d+)章.*\.md$/u.exec(name);
     if (range !== null) {
       const start = Number(range[1]);
       const end = Number(range[2]);
       return start <= end && chapter >= start && chapter <= end;
     }
     return false;
-  })
-    .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  };
+  const found: ChapterOutline[] = [];
+  const walk = async (rel: string): Promise<void> => {
+    const entries = await target(fs, root, rel === "" ? outlineRoot : `${outlineRoot}/${rel}`, signal)
+      .then((directory) => fs.listDir(directory, signal))
+      .catch(() => []);
+    for (const entry of entries) {
+      const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      if (entry.type === "file") {
+        if (matches(entry.name)) found.push({ rel: childRel, target: await target(fs, root, `${outlineRoot}/${childRel}`, signal) });
+      } else if (entry.type === "directory") {
+        await walk(childRel);
+      }
+    }
+  };
+  await walk("");
+  return found.sort((left, right) => (left.rel < right.rel ? -1 : left.rel > right.rel ? 1 : 0));
 }
 
 const TRACKING_STATE = "追踪/_tracking-state.json";
@@ -379,17 +404,15 @@ export async function validateStoryMutation(
   const existingChapter = await exists(fs, mutation.root, mutation.path, signal);
   if (!existingChapter) {
     const outlines = await chapterOutlines(fs, mutation.root, book, mutation.chapter, signal);
+    if (outlines.length > 1) {
+      const listed = outlines.map((outline) => `${inBook(book, "大纲")}/${outline.rel}`).join("、");
+      return `Oh Story 阻止写入第 ${String(mutation.chapter)} 章：第 ${String(mutation.chapter)} 章细纲命中多份（${listed}）。`
+        + "同一章号只保留一份细纲（删掉或移走多余的），再写正文。";
+    }
     const [first] = outlines;
     if (first !== undefined) {
-      let hasContent = false;
-      for (const outline of outlines) {
-        if (!(await outlineIsEmpty(fs, outline.target, signal))) {
-          hasContent = true;
-          break;
-        }
-      }
-      if (!hasContent) {
-        return `Oh Story 阻止写入第 ${String(mutation.chapter)} 章：细纲 ${inBook(book, "大纲")}/${first.name} 是空的（不计 # 号和空白不到 ${String(OUTLINE_MIN_CHARS)} 字）。`
+      if (await outlineIsEmpty(fs, first.target, signal)) {
+        return `Oh Story 阻止写入第 ${String(mutation.chapter)} 章：细纲 ${inBook(book, "大纲")}/${first.rel} 是空的（不计 # 号和空白不到 ${String(OUTLINE_MIN_CHARS)} 字）。`
           + "先按 story-long-write 单章流程把细纲写完整（这章发生什么、主角做什么选择），再写正文。";
       }
     } else {

@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import { WelcomeGuideController } from "./welcome-guide.js";
 import { workbenchPreferenceStorage } from "./workbench-presence.js";
-import { createWorkbenchModesStore } from "./workbench-settings.js";
+import { createChatSideStore, createChatWidthStore, createWorkbenchModesStore } from "./workbench-settings.js";
 
 /** What one Session's workbench tells the blank-home welcome guide rendered in its Conversation. */
 export interface HeroWelcomeEntry {
@@ -79,13 +79,18 @@ export class SessionMemoryCache<T> {
 /** Every piece of client state that outlives one render, created once per `apply`. */
 export interface ClientRuntime {
   readonly workbenchModes: ReturnType<typeof createWorkbenchModesStore>;
+  readonly chatSide: ReturnType<typeof createChatSideStore>;
+  readonly chatWidth: ReturnType<typeof createChatWidthStore>;
   readonly welcome: WelcomeGuideController;
   readonly heroWelcome: HeroWelcomeRegistry;
 }
 
 export function createClientRuntime(): ClientRuntime {
+  const preferences = workbenchPreferenceStorage();
   return {
-    workbenchModes: createWorkbenchModesStore(workbenchPreferenceStorage()),
+    workbenchModes: createWorkbenchModesStore(preferences),
+    chatSide: createChatSideStore(preferences),
+    chatWidth: createChatWidthStore(preferences),
     welcome: new WelcomeGuideController(),
     heroWelcome: new HeroWelcomeRegistry()
   };

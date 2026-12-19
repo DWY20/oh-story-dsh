@@ -1,8 +1,9 @@
+import { zhNaturalCompare } from "./zh-natural-sort.js";
+
 export interface FileTreeInput {
   readonly path: string;
   readonly bytes: number;
 }
-
 export interface FileTreeFile {
   readonly kind: "file";
   readonly name: string;
@@ -32,7 +33,7 @@ function directory(name: string, path: string): MutableDirectory {
 }
 
 function compareNames(left: { readonly name: string }, right: { readonly name: string }): number {
-  return left.name.localeCompare(right.name, "zh-Hans-CN", { numeric: true });
+  return zhNaturalCompare(left.name, right.name);
 }
 
 function freezeDirectory(value: MutableDirectory): FileTreeDirectory {

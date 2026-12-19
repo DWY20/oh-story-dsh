@@ -339,6 +339,19 @@ describe("official DSH file activity", () => {
     expect(workbenchWithWork("drama", [{ path: "剧集/EP001/分镜.md" }, { path: "正文.md" }], [], [])).toBe("drama");
   });
 
+  it("exposes the book-root AGENTS.md to every workbench without claiming one", () => {
+    const cwd = "/books/demo";
+    expect(creativeRelativePath("/books/demo/AGENTS.md", cwd)).toBe("AGENTS.md");
+    // It belongs to no workbench: workbench auto-selection must not tip on it
+    // in any workspace, so the group filter special-cases its display instead.
+    expect(workbenchModeForPath("AGENTS.md")).toBeUndefined();
+    // Only the book-root AGENTS.md is whitelisted; other root files stay out.
+    expect(creativeRelativePath("/books/demo/笔记.md", cwd)).toBeUndefined();
+    expect(workbenchModeForPath("笔记.md")).toBeUndefined();
+    // A book with real prose still opens on the prose, not on the rules file.
+    expect(preferredWorkbenchFile([{ path: "AGENTS.md" }, { path: "正文/第001章.md" }], "story")).toBe("正文/第001章.md");
+  });
+
   it("opens a new Session on the workbench that holds the workspace's work", () => {
     expect(initialWorkbenchMode("story", [{ path: "剧集/EP001/剧本.md" }], [], [])).toBe("drama");
     expect(initialWorkbenchMode("story", [], [{ id: "letter" }], [])).toBe("game");

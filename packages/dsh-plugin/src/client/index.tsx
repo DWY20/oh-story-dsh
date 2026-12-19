@@ -82,17 +82,17 @@ import { GameDocuments, type GameDocumentEditor } from "./game-documents.js";
 import { EMPTY_GAME_CANVAS, type GameCanvasState, type GameProject, type GameWorkspaceTab } from "./game-workspace-types.js";
 import { videoCreativeDocuments } from "./video-workspace-model.js";
 import { appendRuntimeError, formatRuntimeErrorsPrompt, gamePreviewStatus, normalizeRuntimeError, previewUrls } from "./game-preview-state.js";
-import { focusChatContext } from "./chat-context.js";
+import { focusChatContext, insertChatReference } from "./chat-context.js";
 import { WorkbenchModeTabs } from "./workbench-mode-tabs.js";
-import { resolveVisibleWorkbench } from "./workbench-settings.js";
-import { WorkbenchSettingsButton, WorkbenchSettingsPanel } from "./workbench-settings-panel.js";
+import { resolveVisibleWorkbench, type ChatSide } from "./workbench-settings.js";
+import { ChatResizer } from "./chat-resizer.js";
+import { ChatSideToggle, WorkbenchSettingsButton, WorkbenchSettingsPanel } from "./workbench-settings-panel.js";
 import { endpoint, handleTabKey } from "./workbench-ui.js";
 import { routeErrorBody, WorkspaceRequestError } from "./request-error.js";
 import { SkillShadowBanner, useSkillShadows } from "./skill-shadow-banner.js";
 import { HeroWelcomeFrame } from "./hero-welcome-frame.js";
 import { ClientRuntimeContext, createClientRuntime, SessionMemoryCache, useClientRuntime } from "./client-runtime.js";
 import { composerSeatOf, findSessionSlot, insideComposer, OWNED, topChatFlowOf } from "./dsh-dom-contract.js";
-
 
 function countCreativeWords(text: string): number {
   const cjk = text.match(/[\u4E00-\u9FFF\u3400-\u4DBF]/gu)?.length ?? 0;
@@ -381,7 +381,7 @@ function createWorkbenchStore() {
 const STORY_AUXILIARY_GROUPS = new Set(["拆文库", "扫榜", "封面", "发布资料", "对标", "参考资料"]);
 
 const GROUP_ORDER: Readonly<Record<WorkbenchMode, readonly string[]>> = {
-  story: ["短篇", "正文", "大纲", "设定", "追踪", "拆文库", "扫榜", "封面", "发布资料", "对标", "参考资料"],
+  story: ["书根", "短篇", "正文", "大纲", "设定", "追踪", "拆文库", "扫榜", "封面", "发布资料", "对标", "参考资料"],
   drama: ["项目", "输入", "项目开发", "设定集", "剧集", "审查", "创作者决策", "交付"],
   game: ["game-adaptations"],
   video: ["video-recaps"]
@@ -391,6 +391,7 @@ const EDITOR_MODES = ["preview", "source", "production"] as const;
 
 function groupForPath(path: string): string {
   if (path === "short-drama.json") return "项目";
+  if (path === "AGENTS.md") return "书根";
   if (SHORT_STORY_FILES.has(path)) return "短篇";
   if (/^发布资料(?:-[^/]+)?\.md$/u.test(path)) return "发布资料";
   return path.split("/", 1)[0] ?? "其他";
@@ -433,7 +434,8 @@ const FileTreeNodes = memo(function FileTreeNodes({
   dirtyPaths,
   missingPaths,
   onToggle,
-  onSelect
+  onSelect,
+  onFileContext
 }: {
   readonly nodes: readonly FileTreeNode[];
   readonly depth: number;
@@ -444,6 +446,8 @@ const FileTreeNodes = memo(function FileTreeNodes({
   readonly missingPaths: ReadonlySet<string>;
   readonly onToggle: (path: string, open: boolean) => void;
   readonly onSelect: (path: string) => void;
+  /** Right click on a file row: opens the row's context menu at the pointer. */
+  readonly onFileContext: (path: string, name: string, x: number, y: number) => void;
 }) {
   return <>{nodes.map((node) => {
     if (node.kind === "file") {
@@ -461,6 +465,7 @@ const FileTreeNodes = memo(function FileTreeNodes({
         data-missing={isMissing || undefined}
         aria-current={node.path === selected ? "page" : undefined}
         onClick={() => { onSelect(node.path); }}
+        onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); onFileContext(node.path, node.name, event.clientX, event.clientY); }}
       ><span>{node.name}{isMissing ? "（已删除）" : ""}</span>{isDirty && <i className="oh-story-dirty-dot" title="尚未保存" aria-hidden />}</button>;
     }
     const open = selected?.startsWith(`${node.path}/`) === true || expanded[node.path] === true;
@@ -476,6 +481,7 @@ const FileTreeNodes = memo(function FileTreeNodes({
         missingPaths={missingPaths}
         onToggle={onToggle}
         onSelect={onSelect}
+        onFileContext={onFileContext}
       />
     </details>;
   })}</>;
@@ -873,6 +879,7 @@ function CreativeWorkbench({
   focusProductionChat,
   cancelProduction,
   removeQueuedProduction,
+  addToChat,
   workspace,
   workbench,
   workbenchModes,
@@ -882,6 +889,13 @@ function CreativeWorkbench({
   open,
   compactLayout,
   creativeProject,
+  chatSide,
+  onSetChatSide,
+  onToggleChatSide,
+  chatWidth,
+  onSetChatWidth,
+  onResetChatWidth,
+  onPreviewChatWidth,
   useStore,
   actions
 }: {
@@ -906,7 +920,17 @@ function CreativeWorkbench({
   readonly open: boolean;
   readonly compactLayout: boolean;
   readonly creativeProject: boolean;
-} & Pick<WorkbenchSlotProps, "useStore" | "actions" | "sendProductionPrompt" | "focusProductionChat" | "cancelProduction" | "removeQueuedProduction">) {
+  /** Which edge holds the native Chat column; only wide layouts can mirror. */
+  readonly chatSide: ChatSide;
+  readonly onSetChatSide: (side: ChatSide) => void;
+  readonly onToggleChatSide: () => void;
+  /** Creator-dragged Chat width in px; undefined keeps the CSS default. */
+  readonly chatWidth: number | undefined;
+  readonly onSetChatWidth: (width: number) => void;
+  readonly onResetChatWidth: () => void;
+  /** Drag frames, before the width is committed to the store. */
+  readonly onPreviewChatWidth: (width: number) => void;
+} & Pick<WorkbenchSlotProps, "useStore" | "actions" | "sendProductionPrompt" | "focusProductionChat" | "cancelProduction" | "removeQueuedProduction" | "addToChat">) {
   const runtime = useClientRuntime();
   const skillShadows = useSkillShadows(sessionId, sessionRunning);
   const normalizedActivities = useMemo(() => activities.flatMap((activity) => {
@@ -923,6 +947,33 @@ function CreativeWorkbench({
   const activity = primaryActivity?.activity;
   const activityPath = primaryActivity?.path;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The file row's context menu: the row the pointer opened it on, at pointer coordinates.
+  const [fileMenu, setFileMenu] = useState<{ readonly path: string; readonly name: string; readonly x: number; readonly y: number } | undefined>();
+  // Transient feedback for the 添加到聊天 gesture ("已添加" / the failure line).
+  const [chatHint, setChatHint] = useState<string | undefined>();
+  const chatHintTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showChatHint = useCallback((text: string) => {
+    clearTimeout(chatHintTimer.current);
+    setChatHint(text);
+    chatHintTimer.current = setTimeout(() => { setChatHint(undefined); }, 2_400);
+  }, []);
+  useEffect(() => () => { clearTimeout(chatHintTimer.current); }, []);
+  const openFileMenu = useCallback((path: string, name: string, x: number, y: number) => {
+    setFileMenu({ path, name, x, y });
+  }, []);
+  const addFileToChat = useCallback((menu: { readonly path: string; readonly name: string }) => {
+    setFileMenu(undefined);
+    console.info("[oh-story:add-to-chat] request", { path: menu.path, name: menu.name });
+    const added = addToChat(menu.path, menu.name);
+    console.info(`[oh-story:add-to-chat] result: ${String(added)}`);
+    showChatHint(added ? `已添加 ${menu.name} 到聊天` : "输入框暂时不可用，稍后再试。");
+  }, [addToChat, showChatHint]);
+  useEffect(() => {
+    if (fileMenu === undefined) return;
+    const close = (event: KeyboardEvent): void => { if (event.key === "Escape") setFileMenu(undefined); };
+    document.addEventListener("keydown", close, { capture: true });
+    return () => { document.removeEventListener("keydown", close, { capture: true }); };
+  }, [fileMenu]);
   const setWorkbench = actions.setWorkbench;
   const gameTab = useStore((memory) => memory.gameTab);
   const gameChatOpen = useStore((memory) => memory.gameChatOpen);
@@ -1399,9 +1450,12 @@ function CreativeWorkbench({
     if (activityPath !== undefined) return;
     if ((workbench === "game" && gameTab !== "design") || (workbench === "video" && videoTab !== "docs")) return;
     const activeProjectRoot = workbench === "game" ? activeGame?.root : workbench === "video" ? activeVideo?.root : undefined;
+    // A selection that belongs to no workbench (the whitelisted book-root AGENTS.md)
+    // is still a valid choice: only files claimed by another workbench bounce back.
+    const selectedMode = selected === undefined ? undefined : workbenchModeForPath(selected);
     const matchesWorkbench = selected !== undefined
       && ((workspace?.files.some((file) => file.path === selected) ?? false) || buffers[selected] !== undefined)
-      && workbenchModeForPath(selected) === workbench
+      && (selectedMode === workbench || selectedMode === undefined)
       && (activeProjectRoot === undefined || selected.startsWith(`${activeProjectRoot}/`));
     if (matchesWorkbench) return;
     const scopedFiles = activeProjectRoot === undefined
@@ -1745,14 +1799,14 @@ function CreativeWorkbench({
 
   const groups = useMemo(() => {
     const value = new Map<string, WorkspaceFile[]>();
-    const all = [...(workspace?.files ?? [])].filter((file) => workbenchModeForPath(file.path) === workbench);
+    const all = [...(workspace?.files ?? [])].filter((file) => workbenchModeForPath(file.path) === workbench || file.path === "AGENTS.md");
     const seen = new Set(all.map((file) => file.path));
-    if (activityPath !== undefined && workbenchModeForPath(activityPath) === workbench && !seen.has(activityPath)) {
+    if (activityPath !== undefined && (workbenchModeForPath(activityPath) === workbench || activityPath === "AGENTS.md") && !seen.has(activityPath)) {
       all.push({ path: activityPath, bytes: 0, version: "", kind: "text" });
       seen.add(activityPath);
     }
     for (const [path, entry] of Object.entries(buffers)) {
-      if (entry.missing === true && workbenchModeForPath(path) === workbench && !seen.has(path)) {
+      if (entry.missing === true && (workbenchModeForPath(path) === workbench || path === "AGENTS.md") && !seen.has(path)) {
         all.push({ path, bytes: entry.content.length, version: entry.version, kind: "text" });
         seen.add(path);
       }
@@ -2033,7 +2087,8 @@ function CreativeWorkbench({
 
   return <div ref={surfaceRef} className="oh-story-split-surface" data-open="true" data-workbench={workbench} data-drama-pane={dramaPane} data-drama-files={dramaFilesOpen ? "open" : "closed"} data-drama-chat={dramaChatOpen ? "open" : "closed"} data-story-files={storyFilesOpen ? "open" : "closed"}>
     <SkillShadowBanner key={sessionId} report={skillShadows} />
-    {settingsOpen && <WorkbenchSettingsPanel modes={workbenchModes} onChange={changeWorkbenchModes} onClose={closeWorkbenchSettings} />}
+    <ChatResizer side={chatSide} width={chatWidth} onPreview={onPreviewChatWidth} onCommit={onSetChatWidth} onReset={onResetChatWidth} />
+    {settingsOpen && <WorkbenchSettingsPanel modes={workbenchModes} onChange={changeWorkbenchModes} chatSide={chatSide} onChangeChatSide={onSetChatSide} chatWidth={chatWidth} onResetChatWidth={onResetChatWidth} onClose={closeWorkbenchSettings} />}
     {manualChatContext !== undefined && <aside className="oh-story-context-fallback" aria-live="polite" aria-label="带到 Chat 的讨论内容">
       <header><strong>讨论内容已保留</strong><button type="button" aria-label="关闭讨论内容" onClick={() => { setManualChatContext(undefined); }}>×</button></header>
       <p>讨论内容未自动填入 Chat，已有输入保持原样。你可以在这里查看或复制选中内容。</p>
@@ -2115,12 +2170,13 @@ function CreativeWorkbench({
       <div className="oh-drama-workspace-brand"><WorkbenchModeTabs className="oh-story-mode-tabs" current={workbench} modes={workbenchModes} onSelect={selectWorkbench} /><WorkbenchSettingsButton onClick={() => { setSettingsOpen(true); }} /></div>
       <label className="oh-drama-episode-picker"><span>剧集</span><select aria-label="选择短剧剧集" value={episodeDirectory ?? ""} onChange={(event) => { actions.setDramaEpisode(event.target.value); actions.setDramaPane("canvas"); setProductionSection("canvas"); }}>{dramaEpisodes.length === 0 ? <option value="">还没有剧集</option> : dramaEpisodes.map((directory) => <option value={directory} key={directory}>{directory.split("/").at(-1)}</option>)}</select></label>
       <div className="oh-drama-workspace-views" role="tablist" aria-label="短剧工作区">{(["canvas", "documents"] as const).map((pane) => <button type="button" role="tab" key={pane} aria-selected={dramaPane === pane} tabIndex={dramaPane === pane ? 0 : -1} onKeyDown={(event) => { handleTabKey(event, ["canvas", "documents"] as const, dramaPane, selectDramaPane); }} onClick={() => { selectDramaPane(pane); }}>{pane === "canvas" ? "制作" : "文稿"}</button>)}</div>
-      <div className="oh-drama-workspace-actions"><button type="button" aria-label={dramaFilesOpen ? "收起项目文稿" : "展开项目文稿"} aria-expanded={dramaFilesOpen} onClick={() => { actions.setDramaFilesOpen(!dramaFilesOpen); }}>文稿目录</button><button type="button" aria-label={dramaChatOpen ? "收起原生 Chat" : "展开原生 Chat"} aria-expanded={dramaChatOpen} onClick={() => { actions.setDramaChatOpen(!dramaChatOpen); }}>Chat</button><button type="button" className="oh-workbench-icon-btn" aria-label="刷新项目文件" title="刷新项目文件" onClick={refreshCreative}>↻</button><button type="button" className="oh-workbench-icon-btn" aria-label="收起创作工作台" onClick={() => { applyWorkbenchPreference("closed"); }}>×</button></div>
+      <div className="oh-drama-workspace-actions"><ChatSideToggle side={chatSide} onToggle={onToggleChatSide} /><button type="button" aria-label={dramaFilesOpen ? "收起项目文稿" : "展开项目文稿"} aria-expanded={dramaFilesOpen} onClick={() => { actions.setDramaFilesOpen(!dramaFilesOpen); }}>文稿目录</button><button type="button" aria-label={dramaChatOpen ? "收起原生 Chat" : "展开原生 Chat"} aria-expanded={dramaChatOpen} onClick={() => { actions.setDramaChatOpen(!dramaChatOpen); }}>Chat</button><button type="button" className="oh-workbench-icon-btn" aria-label="刷新项目文件" title="刷新项目文件" onClick={refreshCreative}>↻</button><button type="button" className="oh-workbench-icon-btn" aria-label="收起创作工作台" onClick={() => { applyWorkbenchPreference("closed"); }}>×</button></div>
     </header>}
     <aside className="oh-story-tree" aria-hidden={(workbench === "drama" && !dramaFilesOpen) || (workbench === "story" && (compactLayout ? !storyFilesOpen : storySidebarCollapsed)) || undefined}>
       <div className="oh-story-brand" hidden={workbench === "drama"}>
         <span className="oh-story-brand-cluster"><strong><ZenStoryMark size={16} /><span>Oh Story</span></strong>{workspaceKind !== undefined && <span className="oh-story-kind">{workspaceKind === "story" ? "小说" : "短剧"}</span>}</span>
         <span className="oh-story-brand-actions">
+          <ChatSideToggle side={chatSide} onToggle={onToggleChatSide} />
           <button type="button" onClick={refreshCreative} title="刷新" aria-label="刷新项目文件">↻</button>
           <button type="button" onClick={() => { applyWorkbenchPreference("closed"); }} title="收起创作工作台" aria-label="收起创作工作台">×</button>
         </span>
@@ -2143,10 +2199,18 @@ function CreativeWorkbench({
               missingPaths={missingPaths}
               onToggle={toggleGroup}
               onSelect={selectTreeFile}
+              onFileContext={openFileMenu}
             />
           </details>;
         })}
       </nav>
+      {chatHint !== undefined && <div className="oh-story-hint" role="status">{chatHint}</div>}
+      {fileMenu !== undefined && <>
+        <div className="oh-story-menu-backdrop" onClick={() => { setFileMenu(undefined); }} onContextMenu={(event) => { event.preventDefault(); setFileMenu(undefined); }} />
+        <div className="oh-story-tree-menu" role="menu" aria-label={fileMenu.name} style={{ left: fileMenu.x, top: fileMenu.y }}>
+          <button type="button" role="menuitem" onClick={() => { addFileToChat(fileMenu); }}>添加到聊天</button>
+        </div>
+      </>}
     </aside>
     <main
       id={workbench === "story" ? compactStoryId : undefined}
@@ -2321,6 +2385,8 @@ interface ProductionConversationFace {
   readonly focusProductionChat: (context?: string) => boolean;
   readonly cancelProduction: () => Promise<void>;
   readonly removeQueuedProduction: (itemId: string) => Promise<void>;
+  /** Insert one workspace file into the Session's composer as a reference chip. */
+  readonly addToChat: (relativePath: string, label: string) => boolean;
 }
 
 type WorkbenchSlotProps = PropsRuntime<"oh-story.workspace"> & PropsStore<ReturnType<typeof createWorkbenchStore>> & ProductionConversationFace;
@@ -2362,12 +2428,12 @@ function WorkbenchMemoryMirror({ sessionId, useStore }: Pick<WorkbenchSlotProps,
 
 /** Attributes the bridge writes on DSH's scrollport while the workbench is open; all removed on close. */
 const SCROLLER_LAYOUT_DATASET = [
-  "ohStoryLayout", "ohStoryWorkbench", "ohStudioPane", "ohGameChat", "ohVideoChat",
-  "ohDramaChat", "ohDramaFiles", "ohStoryFiles", "ohStorySidebar"
+  "ohStoryLayout", "ohStoryWorkbench", "ohStoryChatSide", "ohStoryResizing", "ohStoryCarryTail",
+  "ohStudioPane", "ohGameChat", "ohVideoChat", "ohDramaChat", "ohDramaFiles", "ohStoryFiles", "ohStorySidebar"
 ] as const;
 
 /** Mount beside the official conversation without replacing Chat or Composer. */
-function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProjection, useChat, useStore, actions, sendProductionPrompt, focusProductionChat, cancelProduction, removeQueuedProduction }: WorkbenchSlotProps) {
+function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProjection, useChat, useStore, actions, sendProductionPrompt, focusProductionChat, cancelProduction, removeQueuedProduction, addToChat }: WorkbenchSlotProps) {
   const runtime = useClientRuntime();
   const marker = useRef<HTMLSpanElement>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
@@ -2409,6 +2475,31 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
   const getModes = useCallback(() => modesStore.get(workspace?.cwd), [modesStore, workspace?.cwd]);
   const workbenchModes = useSyncExternalStore(subscribeModes, getModes);
   const workbench = resolveVisibleWorkbench(selectedWorkbench, workbenchModes);
+  const sideStore = runtime.chatSide;
+  const subscribeChatSide = useCallback((notify: () => void) => sideStore.subscribe(workspace?.cwd, notify), [sideStore, workspace?.cwd]);
+  const getChatSide = useCallback(() => sideStore.get(workspace?.cwd), [sideStore, workspace?.cwd]);
+  const chatSide = useSyncExternalStore(subscribeChatSide, getChatSide);
+  const setChatSide = useCallback((side: ChatSide) => { sideStore.set(workspace?.cwd, side); }, [sideStore, workspace?.cwd]);
+  const toggleChatSide = useCallback(() => {
+    sideStore.set(workspace?.cwd, sideStore.get(workspace?.cwd) === "left" ? "right" : "left");
+  }, [sideStore, workspace?.cwd]);
+  const widthStore = runtime.chatWidth;
+  const subscribeChatWidth = useCallback((notify: () => void) => widthStore.subscribe(workspace?.cwd, notify), [widthStore, workspace?.cwd]);
+  const getChatWidth = useCallback(() => widthStore.get(workspace?.cwd), [widthStore, workspace?.cwd]);
+  const chatWidth = useSyncExternalStore(subscribeChatWidth, getChatWidth);
+  // The live width during a drag. publishLayout runs on every ResizeObserver pass — including the
+  // ones a drag itself triggers — so it must read this ref instead of the committed value or it
+  // would erase the inline variable mid-drag and the seam would only jump on release.
+  const liveChatWidth = useRef<number | undefined>(undefined);
+  const setChatWidth = useCallback((width: number) => {
+    liveChatWidth.current = width;
+    widthStore.set(workspace?.cwd, width);
+  }, [widthStore, workspace?.cwd]);
+  const resetChatWidth = useCallback(() => {
+    liveChatWidth.current = undefined;
+    widthStore.clear(workspace?.cwd);
+  }, [widthStore, workspace?.cwd]);
+  const previewChatWidth = useCallback((width: number) => { liveChatWidth.current = width; }, []);
   useLayoutEffect(() => {
     if (selectedWorkbench !== workbench) actions.setWorkbench(workbench);
   }, [actions, selectedWorkbench, workbench]);
@@ -2550,6 +2641,8 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
       // scrollbar drag. Its subsequent reflow must not release the Chat tail.
       if (event.type === "pointerdown" && event.target !== scroller) return;
       drivenAt = performance.now();
+      // A reader gesture during a tail carry takes the scroll back from the carry.
+      if (event.type !== "pointerdown") delete scroller.dataset.ohStoryCarryTail;
     };
     const trackParked = (): void => {
       if (parkedAtTail()) parked = true;
@@ -2582,6 +2675,7 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
       if (seatHeight > 0) scroller.style.setProperty("--oh-story-composer-height", `${String(seatHeight)}px`);
       else scroller.style.removeProperty("--oh-story-composer-height");
       scroller.dataset.ohStoryWorkbench = workbench;
+      scroller.dataset.ohStoryChatSide = chatSide;
       scroller.dataset.ohGameChat = gameChatOpen ? "open" : "closed";
       scroller.dataset.ohVideoChat = videoChatOpen ? "open" : "closed";
       scroller.dataset.ohDramaChat = dramaChatOpen ? "open" : "closed";
@@ -2595,7 +2689,29 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
       const layout = scroller.clientWidth < compactAt ? "compact" : scroller.clientWidth < mediumAt ? "medium" : "wide";
       if (scroller.dataset.ohStoryLayout !== layout) scroller.dataset.ohStoryLayout = layout;
       setCompactLayout((current) => current === (layout === "compact") ? current : layout === "compact");
-      if (parked) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+      // A creator-dragged width wins over the CSS clamp() in the wide and medium templates only:
+      // the compact three-column strip keeps its own fixed geometry, and a stale pixel width there
+      // would leave the editor behind the Composer.
+      const appliedChatWidth = liveChatWidth.current ?? chatWidth;
+      if (appliedChatWidth === undefined || layout === "compact") scroller.style.removeProperty("--oh-story-chat-width");
+      else scroller.style.setProperty("--oh-story-chat-width", `${String(appliedChatWidth)}px`);
+      // Guard the tail-snap: when the composer textarea has focus the user is
+      // typing — fighting their scroll position on every keystroke makes the
+      // input box visibly "drop" a few pixels per character.
+      const composerFocused = document.activeElement instanceof Node && composerSeatOf(scroller)?.contains(document.activeElement) === true;
+      // Never snap during a drag: the chat column width is mid-change, the flow's
+      // padding-bottom (which reserves room for the fixed composer) has not caught up,
+      // and snapping to scrollHeight there yanks the transcript above the viewport.
+      const resizing = scroller.dataset.ohStoryResizing === "true";
+      // The carry flag bridges a width gesture across the effect re-run: `parked` is
+      // re-derived from geometry that has already re-wrapped, so a narrowing drag would
+      // strand the reader above the moved floor without it.
+      const carrying = scroller.dataset.ohStoryCarryTail === "true";
+      if ((parked || carrying) && !composerFocused && !resizing) {
+        const tail = scroller.scrollHeight - scroller.clientHeight;
+        if (Math.abs(scroller.scrollTop - tail) > 1) scroller.scrollTop = tail;
+        else delete scroller.dataset.ohStoryCarryTail;
+      }
     };
     const observer = new ResizeObserver(publishLayout);
     const observed = new WeakSet<Element>();
@@ -2618,6 +2734,17 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
       }
     };
     publishLayout();
+    // A grid-template-columns transition (⇆ swap, reset, or the first pass applying the
+    // persisted chat side on a fresh session) moves the Chat column without changing its
+    // size — the ResizeObserver only answers size changes, so the measurement above (a
+    // forced reflow at the transition's start) would go stale mid-slide and pin the
+    // Composer to the wrong edge until some unrelated resize re-measured it. Re-publish
+    // when the geometry settles, and once more on a timer in case the transition never
+    // runs to completion (a hidden tab throttles or skips it).
+    const settle = (): void => publishLayout();
+    const settleTimer = scroller.ownerDocument.defaultView?.setTimeout(settle, 240);
+    scroller.addEventListener("transitionend", settle);
+    scroller.addEventListener("transitioncancel", settle);
     scroller.addEventListener("scroll", trackParked, { passive: true });
     for (const driven of ["wheel", "touchmove", "pointerdown", "keydown"]) {
       scroller.addEventListener(driven, markDriven, { passive: true });
@@ -2635,6 +2762,9 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
     panes.observe(scroller, { childList: true, subtree: true });
     return () => {
       panes.disconnect();
+      scroller.ownerDocument.defaultView?.clearTimeout(settleTimer);
+      scroller.removeEventListener("transitionend", settle);
+      scroller.removeEventListener("transitioncancel", settle);
       scroller.removeEventListener("scroll", trackParked);
       for (const driven of ["wheel", "touchmove", "pointerdown", "keydown"]) {
         scroller.removeEventListener(driven, markDriven);
@@ -2650,9 +2780,10 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
       scroller.style.removeProperty("--oh-drama-toolbar-height");
       scroller.style.removeProperty("--oh-story-compact-bar-height");
       scroller.style.removeProperty("--oh-story-composer-height");
+      scroller.style.removeProperty("--oh-story-chat-width");
       for (const key of SCROLLER_LAYOUT_DATASET) delete scroller.dataset[key];
     };
-  }, [dramaChatOpen, dramaFilesOpen, gameChatOpen, gamePane, open, storyFilesOpen, storyPane, storySidebarCollapsed, target, videoChatOpen, videoPane, workbench]);
+  }, [chatSide, chatWidth, dramaChatOpen, dramaFilesOpen, gameChatOpen, gamePane, open, storyFilesOpen, storyPane, storySidebarCollapsed, target, videoChatOpen, videoPane, workbench]);
   return <>
     <span ref={marker} className="oh-story-bridge-marker" aria-hidden />
     {target === undefined ? null : createPortal(<CreativeWorkbench
@@ -2674,10 +2805,18 @@ function SessionWorkbenchBridge({ sessionId, useSession, useSessions, useProject
       open={open}
       compactLayout={compactLayout}
       creativeProject={creativeProject}
+      chatSide={chatSide}
+      onSetChatSide={setChatSide}
+      onToggleChatSide={toggleChatSide}
+      chatWidth={chatWidth}
+      onSetChatWidth={setChatWidth}
+      onPreviewChatWidth={previewChatWidth}
+      onResetChatWidth={resetChatWidth}
       sendProductionPrompt={sendProductionPrompt}
       focusProductionChat={focusProductionChat}
       cancelProduction={cancelProduction}
       removeQueuedProduction={removeQueuedProduction}
+      addToChat={addToChat}
       useStore={useStore}
       actions={actions}
     />, target)}
@@ -2774,11 +2913,13 @@ export function apply(context: ClientContext): void {
         const binding = (context.sessions as unknown as ISessions).binding(sessionId);
         const conversation = binding?.ctx.get("conversation");
         if (binding === undefined || conversation === undefined) {
+          console.warn("[oh-story:add-to-chat] session/conversation unavailable; the no-op face is active", { hasBinding: binding !== undefined, hasConversation: conversation !== undefined });
           return {
             sendProductionPrompt: () => Promise.reject(new Error("DSH 会话当前不可用。")),
             focusProductionChat: () => false,
             cancelProduction: () => Promise.reject(new Error("DSH 会话当前不可用。")),
-            removeQueuedProduction: () => Promise.reject(new Error("DSH 会话当前不可用。"))
+            removeQueuedProduction: () => Promise.reject(new Error("DSH 会话当前不可用。")),
+            addToChat: () => false
           };
         }
         return {
@@ -2787,7 +2928,8 @@ export function apply(context: ClientContext): void {
             return focusChatContext(conversation.input, binding, prompt);
           },
           cancelProduction: () => conversation.cancel(),
-          removeQueuedProduction: (itemId: string) => conversation.updateQueue(itemId as Parameters<IConversation["updateQueue"]>[0], { kind: "remove" })
+          removeQueuedProduction: (itemId: string) => conversation.updateQueue(itemId as Parameters<IConversation["updateQueue"]>[0], { kind: "remove" }),
+          addToChat: (relativePath: string, label: string) => insertChatReference(conversation.input, binding, label, relativePath)
         };
       }
     }, (props: WorkbenchSlotProps) => withRuntime(<CreativeSplitBridge {...props} />));
